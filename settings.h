@@ -76,7 +76,6 @@ enum {
 	ACTION_OPT_BLMIN_TMP_OFF, //BackLight Minimum Temporay OFF
 #endif
 	ACTION_OPT_BANDWIDTH,
-	//ACTION_OPT_SPECTRUM,
 	ACTION_OPT_LEN
 };
 enum ALARM_Mode_t {

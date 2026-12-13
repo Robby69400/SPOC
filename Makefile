@@ -13,7 +13,7 @@ ENABLE_LTO                    := 1
 # ---- STOCK QUANSHENG FERATURES ----
 ENABLE_UART                   := 1
 ENABLE_FMRADIO                := 1
-ENABLE_TX1750                 := 1
+ENABLE_TX1750                 := 0
 # ---- CUSTOM MODS ----
 ENABLE_BIG_FREQ                         := 1
 ENABLE_SMALL_BOLD                       := 1
@@ -26,7 +26,6 @@ ENABLE_SQUELCH_MORE_SENSITIVE           := 0
 ENABLE_RSSI_BAR                         := 1
 ENABLE_AUDIO_BAR                        := 1
 ENABLE_COPY_CHAN_TO_VFO                 := 1
-ENABLE_SPECTRUM                         := 1
 ENABLE_BYP_RAW_DEMODULATORS             := 0
 ENABLE_BLMIN_TMP_OFF                    := 0
 ENABLE_SCANNER							:= 1
@@ -36,7 +35,7 @@ ENABLE_SCANLIST_SHOW_DETAIL		   		:= 0
 ENABLE_EEPROM_512K				   		:= 0
 ENABLE_4732								:= 0
 ENABLE_DEV								:= 0
-ENABLE_SPECTRUM_LINES					:= 0
+ENABLE_POCSAG                           := 1
 
 #############################################################
 
@@ -106,8 +105,8 @@ endif
 OBJS += app/generic.o
 OBJS += app/main.o
 OBJS += app/menu.o
-ifeq ($(ENABLE_SPECTRUM), 1)
-OBJS += app/spectrum.o
+ifeq ($(ENABLE_POCSAG),1)
+OBJS += app/pocsag.o
 endif
 
 ifeq ($(ENABLE_SCREENSHOT), 1)
@@ -150,7 +149,7 @@ OBJS += main.o
 
 
 ifeq ($(OS), Windows_NT)
-	TOP := $(dir $(realpath $(lastword $(MAKEFILE_LIST))))
+	TOP := .
 else
 	TOP := $(shell pwd)
 endif
@@ -224,8 +223,8 @@ CFLAGS += -Wextra
 CFLAGS += -DPRINTF_INCLUDE_CONFIG_H
 CFLAGS += -DAUTHOR_STRING=\"$(AUTHOR_STRING)\" -DVERSION_STRING=\"$(VERSION_STRING)\"
 
-ifeq ($(ENABLE_SPECTRUM),1)
-CFLAGS += -DENABLE_SPECTRUM
+ifeq ($(ENABLE_POCSAG),1)
+CFLAGS += -DENABLE_POCSAG
 endif
 ifeq ($(ENABLE_SWD),1)
 	CFLAGS += -DENABLE_SWD
@@ -326,10 +325,6 @@ ifeq ($(ENABLE_4732),1)
 endif
 ifeq ($(ENABLE_DEV),1)
 	CFLAGS  += -DENABLE_DEV
-endif
-
-ifeq ($(ENABLE_SPECTRUM_LINES),1)
-	CFLAGS  += -DENABLE_SPECTRUM_LINES
 endif
 
 LDFLAGS =

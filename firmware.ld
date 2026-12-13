@@ -58,6 +58,9 @@ SECTIONS
 	{
 		_sbss = .;         /* Global symbol at bss start */
 		__bss_start__ = _sbss;
+		__pocsag_ram_start__ = .;
+		KEEP(*(.pocsag_ram))
+		__pocsag_ram_end__ = .;
 		*(.bss)
 		*(.bss*)
 		*(COMMON)
@@ -66,6 +69,7 @@ SECTIONS
 		_ebss = .;         /* Global symbol at bss end */
 		__bss_end__ = _ebss;
 	} >RAM
+	ASSERT((__pocsag_ram_end__ - __pocsag_ram_start__) <= 0x2000, "POCSAG static RAM exceeds 8 KiB")
 
 	/* Check that there is enough RAM */
 	._user_heap_stack :

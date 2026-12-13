@@ -175,6 +175,7 @@ extern volatile uint16_t     gTxTimerCountdown_500ms;
 extern volatile bool         gTxTimeoutReached;
 extern volatile uint16_t     gTailNoteEliminationCountdown_10ms;
 extern volatile uint16_t 	 gFmPlayCountdown_10ms;
+extern volatile uint32_t      gGlobalSysTickCounter;
 extern bool                  gEnableSpeaker;
 extern uint8_t               gKeyInputCountdown;
 extern bool                  bIsInLockScreen;

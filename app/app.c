@@ -27,7 +27,6 @@
 #include "app/menu.h"
 #include "app/scanner.h"
 #include "app/uart.h"
-#include "app/spectrum.h"
 #include "ARMCM0.h"
 #include "board.h"
 #include "bsp/dp32g030/gpio.h"
@@ -45,7 +44,6 @@
 #include "misc.h"
 #include "radio.h"
 #include "settings.h"
-#include "spectrum.h"
 #if defined(ENABLE_OVERLAY)
 	#include "sram-overlay.h"
 #endif
@@ -277,8 +275,6 @@ static void HandleFunction(void)
 				CheckForIncoming();
 			break;
 
-		case FUNCTION_BAND_SCOPE:
-			break;
 	}
 }
 
@@ -449,13 +445,6 @@ void APP_Update(void)
 		return;
 
 
-//Robby69 auto start spectrum 
-	uint8_t Spectrum_state = 0; //Spectrum Not Active
-  	if (!gF_LOCK) EEPROM_ReadBuffer(0x1D00, &Spectrum_state, 1); //Do not autostart if FLOCK BOOT
-	if (Spectrum_state >0 && Spectrum_state <5)
-		APP_RunSpectrum(Spectrum_state);
-
-
 	if (!gPttIsPressed && gCurrentFunction != FUNCTION_POWER_SAVE)
 				{
 					if (gTxVfoIsActive && gScreenToDisplay == DISPLAY_MAIN)
@@ -526,13 +515,6 @@ void APP_Update(void)
 	}
 }
 
-static void gobacktospectrum(void){
-	uint8_t Spectrum_state = 0; //Spectrum Not Active
-	EEPROM_ReadBuffer(0x1D00, &Spectrum_state, 1);
-	if (Spectrum_state >10 && Spectrum_state <15) //WAS SPECTRUM
-		APP_RunSpectrum(Spectrum_state-10);
-}
-
 // called every 10ms
 static void CheckKeys(void)
 {
@@ -589,7 +571,6 @@ else
             // Only turn off TX if in normal PTT mode and we're transmitting
             ProcessKey(KEY_PTT, false, false);
             gCurrentTxState = false;
-			gobacktospectrum();
         }
     }
     gPttIsPressed = false;

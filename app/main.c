@@ -27,7 +27,7 @@
 #include "app/generic.h"
 #include "app/main.h"
 #include "app/scanner.h"
-#include "app/spectrum.h"
+#include "app/pocsag.h"
 
 #include "board.h"
 #include "driver/bk4819.h"
@@ -117,15 +117,15 @@ static void processFKeyFunction(const KEY_Code_t Key, const bool beep)
 			break;
 
 		case KEY_7:
-			APP_RunSpectrum(1);  // F+7 — channel scan spectrum
+			APP_RunPocsagScan();
 			break;
 
 		case KEY_8:
-			APP_RunSpectrum(2);  // F+8 — band scan spectrum
+			APP_RunPocsagScan();
 			break;
 
 		case KEY_9:
-			APP_RunSpectrum(4);  // F+9 — basic spectrum
+			APP_RunPocsagScan();
 			break;
 
 		default:

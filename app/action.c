@@ -36,7 +36,6 @@
 #include "settings.h"
 #include "ui/inputbox.h"
 #include "ui/ui.h"
-#include "spectrum.h"
 //#include "debugging.h"
 
 static void ACTION_FlashLight(void)

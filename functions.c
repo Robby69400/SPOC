@@ -165,8 +165,6 @@ void FUNCTION_Select(FUNCTION_Type_t Function)
 
 			break;
 
-		case FUNCTION_BAND_SCOPE:
-			break;
 	}
 
 	gBatterySaveCountdown_10ms = battery_save_count_10ms;

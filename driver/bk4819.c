@@ -28,7 +28,6 @@
 #include "driver/systick.h"
 #include "settings.h"
 //#include "debugging.h"
-#include "app/spectrum.h"
 
 #ifndef ARRAY_SIZE
 	#define ARRAY_SIZE(x) (sizeof(x) / sizeof(x[0]))
@@ -282,28 +281,6 @@ void BK4819_InitAGC(ModulationMode_t modulation)
     BK4819_WriteRegister(BK4819_REG_7B, 0x8420); 
     BK4819_WriteRegister(BK4819_REG_24, 0); // Отключаем DTMF, чтобы не мешал спектру
 }
-
-void BK4819_InitAGCSpectrum(ModulationMode_t modulation) {
-    if (modulation == MODULATION_AM) {
-        BK4819_WriteRegister(0x13, 0x0396); // 0x396 IS GOOD
-        BK4819_WriteRegister(BK4819_REG_49, (0 << 14) | (47 << 7) | (15 << 0)); //48<<7 is good 
-    } 
-    else if (modulation == MODULATION_SSB) {
-        BK4819_WriteRegister(0x13, 0x0396);
-        BK4819_WriteRegister(BK4819_REG_49, (0 << 14) | (60 << 7) | (32 << 0)); //32 BACK AGC, 31 NO BACK
-	  // BK4819_WriteRegister(BK4819_REG_49, (0 << 14) | (84 << 7) | (66 << 0));
-    } 
-    else { // FM и остальные
-      //  BK4819_WriteRegister(0x13, 0x3DF);
-       
-        BK4819_WriteRegister(BK4819_REG_49, (0 << 14) | (84 << 7) | (66 << 0));
-    }
-
-    // Общие настройки для всех режимов
-   // BK4819_WriteRegister(BK4819_REG_7B, 0x8420); 
-   // BK4819_WriteRegister(BK4819_REG_24, 0); // Отключаем DTMF, чтобы не мешал спектру
-}
-
 
 void BK4819_ToggleGpioOut(BK4819_GPIO_PIN_t Pin, bool bSet)
 {

@@ -340,8 +340,7 @@ KEYACTIONS_LIST = ["NONE",
                    "Switch main VFO (SWITCH VFO)", # SWITCH VFO on radio
                    "Switch frequency/memory mode (VFO/MR)", # VFO/MR on radio
                    "Switch demodulation (SWITCH DEMODUL)", # SWITCH DEMODUL on radio
-                   "Switch banwidth (SWITCH BANDWID)", # SWITCH BANDWID on radio
-                   "Spectrum analyzer (SPECTRUM)" # SPECTRUM on radio
+                   "Switch banwidth (SWITCH BANDWID)" # SWITCH BANDWID on radio
                    ]
 
 MIC_GAIN_LIST = ["+1.1dB","+4.0dB","+8.0dB","+12.0dB","+15.1dB"]
