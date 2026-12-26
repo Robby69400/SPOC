@@ -36,6 +36,9 @@ ENABLE_EEPROM_512K				   		:= 0
 ENABLE_4732								:= 0
 ENABLE_DEV								:= 0
 ENABLE_POCSAG                           := 1
+# 0 = the radio chip's own modem (no hardware change)
+# 1 = audio on PA8/ADC_CH3 (needs the hardware change)
+ENABLE_POCSAG_PA8                       := 1
 
 #############################################################
 
@@ -225,6 +228,9 @@ CFLAGS += -DAUTHOR_STRING=\"$(AUTHOR_STRING)\" -DVERSION_STRING=\"$(VERSION_STRI
 
 ifeq ($(ENABLE_POCSAG),1)
 CFLAGS += -DENABLE_POCSAG
+endif
+ifeq ($(ENABLE_POCSAG_PA8),1)
+CFLAGS += -DENABLE_POCSAG_PA8
 endif
 ifeq ($(ENABLE_SWD),1)
 	CFLAGS += -DENABLE_SWD

@@ -59,7 +59,7 @@ SECTIONS
 		_sbss = .;         /* Global symbol at bss start */
 		__bss_start__ = _sbss;
 		__pocsag_ram_start__ = .;
-		KEEP(*(.pocsag_ram))
+		KEEP(*(.bss.pocsag_ram))
 		__pocsag_ram_end__ = .;
 		*(.bss)
 		*(.bss*)

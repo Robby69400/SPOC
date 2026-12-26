@@ -45,7 +45,6 @@
 #endif
 #include "ui/menu.h"
 #include "ARMCM0.h"
-#include "app/spectrum.h"
 
 //#include "debugging.h"
 
@@ -459,12 +458,12 @@ void BOARD_PORTCON_Init(void)
 		;
 }
 
-void BOARD_ADC_Init(void)
+static void BOARD_ADC_Configure(ADC_CH_MASK Channels)
 {
 	ADC_Config_t Config;
 
 	Config.CLK_SEL            = SYSCON_CLK_SEL_W_SARADC_SMPL_VALUE_DIV2;
-	Config.CH_SEL             = ADC_CH4 | ADC_CH9;
+	Config.CH_SEL             = Channels;
 	Config.AVG                = SARADC_CFG_AVG_VALUE_8_SAMPLE;
 	Config.CONT               = SARADC_CFG_CONT_VALUE_SINGLE;
 	Config.MEM_MODE           = SARADC_CFG_MEM_MODE_VALUE_CHANNEL;
@@ -483,6 +482,27 @@ void BOARD_ADC_Init(void)
 	ADC_Enable();
 	ADC_SoftReset();
 }
+
+void BOARD_ADC_Init(void)
+{
+	BOARD_ADC_Configure(ADC_CH4 | ADC_CH9);
+}
+
+#ifdef ENABLE_POCSAG_PA8
+// POCSAG audio on PA8: ADC_CH3 during the scan, UART1 RX otherwise.
+// The battery channels (CH4, CH9) stay available.
+void BOARD_SetPocsagAudioInput(bool enable)
+{
+	PORTCON_PORTA_SEL1 = (PORTCON_PORTA_SEL1 & ~PORTCON_PORTA_SEL1_A8_MASK)
+		| (enable ? PORTCON_PORTA_SEL1_A8_BITS_SARADC_CH3 : PORTCON_PORTA_SEL1_A8_BITS_UART1_RX);
+	if (enable)
+		PORTCON_PORTA_IE &= ~PORTCON_PORTA_IE_A8_MASK;
+	else
+		PORTCON_PORTA_IE |= PORTCON_PORTA_IE_A8_BITS_ENABLE;
+
+	BOARD_ADC_Configure(enable ? (ADC_CH3 | ADC_CH4 | ADC_CH9) : (ADC_CH4 | ADC_CH9));
+}
+#endif
 
 void BOARD_ADC_GetBatteryInfo(uint16_t *pVoltage)
 {
@@ -720,5 +740,4 @@ void BOARD_FactoryReset(int32_t gSubMenuSelection)
 		gTxVfo->Band               = FREQUENCY_GetBand(Frequency);
 		SETTINGS_SaveChannel(FREQ_CHANNEL_FIRST + i, 0, 2);
 	}
-	ClearSettings();
 }

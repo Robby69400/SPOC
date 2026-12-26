@@ -53,7 +53,13 @@ extern void SETTINGS_FetchChannelName(char *s, const uint16_t channel);
 #define REG_67      0x67    /* RSSI */
 
 /* Chaque cadence possède son propre jeu de NSL seuils. */
+#ifdef ENABLE_POCSAG_PA8
 #define NSL         3u
+#define POCSAG_RATE_COUNT 2u
+#else
+#define NSL         1u      /* le modem ne donne qu'une lecture des bits */
+#define POCSAG_RATE_COUNT 1u
+#endif
 #define STEP_1200   8192u
 #define DUP_1200    128u
 #define STEP_512    3495u
@@ -62,7 +68,6 @@ extern void SETTINGS_FetchChannelName(char *s, const uint16_t channel);
 
 #define BAUD_1200   1200u
 #define BAUD_512    512u
-#define POCSAG_RATE_COUNT 2u
 #define POCSAG_ALPHA_FREQ_MIN 17300000u
 #define POCSAG_ALPHA_FREQ_MAX 17400000u
 
@@ -82,7 +87,7 @@ extern void SETTINGS_FetchChannelName(char *s, const uint16_t channel);
 
 #define POCSAG_MIN_MSG_LEN  10u
 
-#define POCSAG_RAM __attribute__((section(".pocsag_ram")))
+#define POCSAG_RAM __attribute__((section(".bss.pocsag_ram")))
 
 /* Anti-doublon (mode standard) */
 #define SEEN_SLOTS   8u
@@ -129,6 +134,8 @@ static const char ALPHA[128] = {
  * Paramètres du scan
  * ============================================================ */
 #define POCSAG_SETTLE_MS       12u
+#define MODEM_SETTLE_MS        8u
+#define SCAN_DRAW_MS           250u     /* modem : écran du scan 4 fois par seconde, pas à chaque canal */
 #define POCSAG_DWELL_MIN_MS     40u
 #define POCSAG_DWELL_MAX_MS    100u
 
@@ -265,7 +272,7 @@ struct {
     uint8_t  battOk;
     uint16_t baud;
     uint16_t lastRssi;
-    uint8_t  rssiFloor;
+    uint16_t rssiFloor;
     uint16_t rssiCalCount;
     bool     rssiFloorSet;
     bool     hasUnread;
@@ -418,12 +425,31 @@ static inline void pocsag_pool_write(uint16_t off, const char *src, unsigned n) 
     pocsag_pool_io(off, (char *)src, n, true);
 }
 
-static uint16_t pocsag_pool_alloc(unsigned n) {
+static void pocsag_page_remove(unsigned k) {
+    for (; k + 1u < g_hdr.count; k++)
+        g_pages[pocsag_phys(k)] = g_pages[pocsag_phys(k + 1u)];
+    g_hdr.count--;
+    g_cur_valid = false;
+}
+
+/* Réserve n octets. Les messages dont le texte occupait cette place sont retirés
+ * de l'historique, sinon ils afficheraient le texte du nouveau. keep : message en
+ * cours de remplacement, conservé; son rang est mis à jour. */
+static uint16_t pocsag_pool_alloc(unsigned n, unsigned *keep) {
     if (n > POCSAG_POOL_SIZE) n = POCSAG_POOL_SIZE;
     if ((uint32_t)g_hdr.pool_head + n > POCSAG_POOL_SIZE)
         g_hdr.pool_head = 0;
     uint16_t off = g_hdr.pool_head;
     g_hdr.pool_head = (uint16_t)((off + n) % POCSAG_POOL_SIZE);
+    for (unsigned k = 0; k < g_hdr.count; ) {
+        const page_t *q = &g_pages[pocsag_phys(k)];
+        if ((keep && *keep == k) || q->offset >= off + n || (unsigned)q->offset + q->len <= off) {
+            k++;
+            continue;
+        }
+        pocsag_page_remove(k);
+        if (keep && k < *keep) (*keep)--;
+    }
     return off;
 }
 
@@ -436,12 +462,14 @@ static void pocsag_ram_wipe(void) {
     pocsag_memset(g_seen, 0, sizeof(g_seen));
 }
 
+#ifdef ENABLE_POCSAG_PA8
 /* ============================================================
  * Capture audio PA8/ADC_CH3 & compteur 48 MHz
  * ============================================================ */
 static uint16_t pocsag_af_capture_sample(void) {
+    unsigned guard = 1000u;                 /* jamais de blocage si l'ADC ne répond pas */
     ADC_Start();
-    while (!ADC_CheckEndOfConversion(ADC_CH3)) {}
+    while (!ADC_CheckEndOfConversion(ADC_CH3) && --guard) {}
     return ADC_GetValue(ADC_CH3);
 }
 
@@ -466,6 +494,8 @@ static uint32_t pocsag_cycles_raw(void) {
 static uint32_t pocsag_cycles_48mhz(void) {
     return pocsag_cycles_raw() + g_cyc_base;
 }
+
+#endif
 
 /* ============================================================
  * Scan & canaux
@@ -529,6 +559,7 @@ static uint32_t syndrome(uint32_t cw) {
     return r;
 }
 
+#ifdef ENABLE_POCSAG_PA8
 static unsigned fix(uint32_t *pcw) {
     uint32_t cw = *pcw, s = syndrome(cw);
     unsigned q = 1;
@@ -551,6 +582,39 @@ static unsigned fix(uint32_t *pcw) {
     *pcw = cw;
     return q;
 }
+#else
+/* Le modem ne donne qu'une lecture : jusqu'à deux bits faux corrigés. */
+static uint32_t syndrome_up(uint32_t t) {
+    t <<= 1;
+    return (t & 0x400u) ? t ^ GEN : t;
+}
+
+static unsigned fix(uint32_t *pcw) {
+    const uint32_t cw = *pcw, s = syndrome(cw);
+    const unsigned odd = ones(cw) & 1u;
+    if (!s) {                                  /* au plus le bit de parité */
+        *pcw = cw ^ odd;
+        return 1u + odd;
+    }
+    uint32_t a = 1;
+    for (unsigned i = 1; i <= 31u; i++, a = syndrome_up(a)) {
+        if (a == s) {                          /* parité restée paire : elle est fausse aussi */
+            *pcw = cw ^ (1u << i) ^ (odd ^ 1u);
+            return 2;
+        }
+        if (odd) continue;
+        uint32_t c = a;
+        for (unsigned j = i + 1u; j <= 31u; j++) {
+            c = syndrome_up(c);
+            if ((a ^ c) == s) {
+                *pcw = cw ^ (1u << i) ^ (1u << j);
+                return 2;
+            }
+        }
+    }
+    return 0;
+}
+#endif
 
 static void addc(sl_t *m, unsigned ch) {
     if (m->len < MSG_MAX) m->text[m->len++] = (char)ch;
@@ -599,7 +663,7 @@ static bool preferAlpha(const sl_t *m, unsigned nn) {
 
 static void storeNewPage(const sl_t *m, const uint8_t *t, unsigned n, uint8_t lost) {
     unsigned msg_len = (g.mikeMode && n == 0) ? 1u : n;
-    uint16_t current_offset = pocsag_pool_alloc(msg_len);
+    uint16_t current_offset = pocsag_pool_alloc(msg_len, NULL);
 
     if (g.mikeMode && n == 0) {
         s_buf[0] = (char)(lost ? '?' : ' ');
@@ -727,6 +791,7 @@ static void closePage(sl_t *m) {
             if (PAGE_GET_ALPHA(&q) != m->alpha) {
                 if (!m->alpha) return;
                 page_set_alpha(&q, 1);
+                if (n > q.len) q.offset = pocsag_pool_alloc(n, &j);
                 q.len = (uint16_t)n;
                 pocsag_pool_write(q.offset, s_buf, n);
                 pocsag_page_store_phys(pocsag_phys(j), &q);
@@ -735,6 +800,7 @@ static void closePage(sl_t *m) {
             }
 
             mergeWithFlash(q.offset, q.len, n, n);
+            if (n > q.len) q.offset = pocsag_pool_alloc(n, &j);
             pocsag_pool_write(q.offset, s_buf, n);
             if (n > q.len) q.len = (uint16_t)n;
             pocsag_page_store_phys(pocsag_phys(j), &q);
@@ -752,9 +818,8 @@ static void closePage(sl_t *m) {
             if (PAGE_GET_ALPHA(&q) != m->alpha && !m->alpha) return;
             if (m->alpha) page_set_alpha(&q, 1);
 
-            uint16_t new_off = pocsag_pool_alloc(out_len);
-            pocsag_pool_write(new_off, s_buf, out_len);
-            q.offset = new_off;
+            if (out_len > q.len) q.offset = pocsag_pool_alloc(out_len, &j);
+            pocsag_pool_write(q.offset, s_buf, out_len);
             q.len = (uint16_t)out_len;
             page_set_long(&q, (out_len > PART_TEXT) ? 1u : 0u);
             pocsag_page_store_phys(pocsag_phys(j), &q);
@@ -881,6 +946,7 @@ static void codeword(sl_t *m, uint32_t cw) {
     m->nFixed = m->nBad = 0;
 }
 
+#ifdef ENABLE_POCSAG_PA8
 __attribute__((noinline))
 static void seqBit(sl_t *m, uint32_t b) {
     uint32_t sr = (m->sr << 1) | b;
@@ -926,6 +992,7 @@ static void slice(sl_t *m, int32_t y) {
         seqBit(m, r <= 0);
     }
 }
+#endif
 
 /* ============================================================
  * Affichage & LED
@@ -1301,6 +1368,10 @@ static void house(void) {
 }
 
 static void pocsag_settle(void) {
+#ifndef ENABLE_POCSAG_PA8
+    SYSTEM_DelayMs(MODEM_SETTLE_MS);            /* le RSSI seul est à stabiliser */
+    return;
+#endif
     if (g.mikeMode) {
         SYSTEM_DelayMs(POCSAG_SETTLE_MS);
         return;
@@ -1312,6 +1383,7 @@ static void pocsag_settle(void) {
     }
 }
 
+#ifdef ENABLE_POCSAG_PA8
 static void pocsag_rate_score(uint16_t baud, unsigned run,
                               uint16_t *good, uint16_t *bad, uint16_t *q) {
     if (baud == BAUD_1200) {
@@ -1488,6 +1560,316 @@ static bool listen(uint32_t dwell_ms) {
     g.inListen = false;
     return g.restartListen;
 }
+#else
+/* ============================================================
+ * Réception par le modem FSK du BK4819 (aucune modification matérielle)
+ *
+ * Le modem cherche lui-même le mot de synchro POCSAG et rend les bits par sa
+ * FIFO, sur le bus déjà câblé. Réglages et cadence : pager de Falcon (BK4829),
+ * validés sur K1; les registres FSK sont les mêmes sur le BK4819. REG_28, lui,
+ * n'a pas le même sens et reste tel quel.
+ * ============================================================ */
+extern uint16_t regs_cache[128];        /* driver/bk4819.c : une valeur déjà écrite n'est pas réécrite */
+
+#define MODEM_INT       0x2002u         /* REG_3F/REG_02 : fin de trame, synchro */
+#define MODEM_INT_SYNC  0x0002u
+#define MODEM_INT_DONE  0x2000u
+#define MODEM_CTRL      0x00F8u         /* REG_59 : préambule de 16 octets, synchro de 4 */
+#define MODEM_CLEAR     0x4000u
+#define MODEM_RX        0x1000u
+#define MODEM_1200      0x3065u         /* REG_72 : débit x 10,32444 */
+#define MODEM_512       0x14A6u
+/* Une trame : 30 lots moins leur dernier mot de code (2032 octets). Le modem a ainsi
+ * le temps d'être réarmé avant la synchro du lot suivant, sinon ce lot est perdu. */
+#define MODEM_WORDS     1016u
+#define MODEM_LOST      0xA5C31E96u     /* à la place de ce mot : illisible, marqué '?' */
+#define MODEM_READ_MAX  8u
+#define MODEM_SYNC_ERR  4u              /* synchro entre deux lots plus fausse : émission finie */
+
+/* en ticks de 10 ms */
+#define TRY_1200        55u             /* sans synchro à 1200 : essai à 512 */
+#define TRY_512         85u             /* le préambule (1125 ms) a déjà commencé depuis TRY_1200 */
+#define TRY_512_FIRST   130u            /* canal déjà entendu à 512 : préambule entier et synchro */
+#define END_1200        60u
+#define END_512         140u
+#define NEXT_1200       15u             /* synchro juste après une trame : la même page continue */
+#define NEXT_512        25u
+#define LOST_TICKS      30u             /* plus de porteuse depuis 300 ms */
+#define MAX_TICKS       6000u
+#define DUD_TICKS       1000u           /* porteuse sans POCSAG : pas réessayée avant 10 s */
+
+/* Porteuse : RSSI au-dessus du bruit propre à chaque canal */
+#define CARRIER_MARGIN  6u
+#define CARRIER_LOOKS   3u
+#define NOISE_CAP       4u
+#define LEARN           4u
+#define CH_LOOKS        0x0Fu
+#define CH_DUD          0x40u
+#define CH_SLOW         0x80u           /* dernier message reçu à 512 */
+static uint16_t g_floor[MR_CHANNEL_LAST + 1] POCSAG_RAM;    /* bruit moyen x 16 */
+static uint8_t  g_chan[MR_CHANNEL_LAST + 1] POCSAG_RAM;
+static uint32_t g_dudAt POCSAG_RAM;
+
+static const uint8_t MODEM_REGS[] = { 0x3F, 0x31, 0x58, 0x59, 0x5A, 0x5B, 0x5C, 0x5D, 0x5E, 0x70, 0x72 };
+static uint16_t g_modemSaved[sizeof(MODEM_REGS)] POCSAG_RAM;
+
+static struct {
+    uint32_t batch[BATCH_WORDS];
+    uint32_t atSync, last;
+    uint16_t left, read;
+    uint16_t hi;
+    uint8_t  n, half, syncLeft, over;
+    uint8_t  neg;                       /* lot suivant : 0 sens inconnu, 1 normal, 2 inversé */
+} md POCSAG_RAM;
+
+static void modem_write(uint8_t reg, uint16_t v) {
+    BK4819_WriteRegister((BK4819_REGISTER_t)reg, v);
+}
+
+static void modem_open(void) {
+    for (unsigned i = 0; i < sizeof(MODEM_REGS); i++)
+        g_modemSaved[i] = BK4819_ReadRegister((BK4819_REGISTER_t)MODEM_REGS[i]);
+    modem_write(0x31, g_modemSaved[1] & (uint16_t)~0x000Au);    /* ni brouilleur ni compresseur */
+    modem_write(0x3F, MODEM_INT);
+}
+
+static void modem_close(void) {
+    for (unsigned i = 0; i < sizeof(MODEM_REGS); i++)
+        modem_write(MODEM_REGS[i], g_modemSaved[i]);
+}
+
+static void modem_listen(void) {
+    modem_write(0x59, MODEM_CTRL | MODEM_CLEAR | MODEM_RX);
+    modem_write(0x59, MODEM_CTRL | MODEM_RX);
+}
+
+static void modem_off(void) {
+    modem_write(0x59, MODEM_CTRL);
+    modem_write(0x70, 0);
+    modem_write(0x58, 0);
+}
+
+/* Drapeaux du modem. La remise à zéro ne doit pas être sautée par le cache. */
+static uint16_t modem_flags(void) {
+    uint16_t flags = 0;
+    for (unsigned i = 0; i < 4u && (BK4819_ReadRegister((BK4819_REGISTER_t)0x0C) & 1u); i++) {
+        regs_cache[0x02] = 0xFFFFu;
+        modem_write(0x02, 0);
+        flags |= BK4819_ReadRegister((BK4819_REGISTER_t)0x02);
+    }
+    return flags;
+}
+
+static void modem_arm(uint16_t baud) {
+    g.baud = baud;
+    modem_off();
+    modem_write(0x58, 0x00C1u);         /* FSK 1.2K, gain 0, en marche */
+    modem_write(0x70, 0x00ACu);
+    modem_write(0x72, baud == BAUD_512 ? MODEM_512 : MODEM_1200);
+    modem_write(0x5A, (uint16_t)(SYNC >> 16));
+    modem_write(0x5B, (uint16_t)SYNC);
+    modem_write(0x5C, 0x5625u);         /* sans CRC */
+    modem_write(0x5D, 0xEFE0u);         /* 2032 octets */
+    (void)modem_flags();
+    modem_listen();
+    md.left = 0;
+    md.neg = 0;
+}
+
+/* Un lot complet, remis à l'endroit : d'après sa synchro, sinon ses mots de
+ * repos, sinon son premier mot lisible, qui ne peut pas être un message. */
+static void modem_flush(sl_t *m) {
+    unsigned neg = md.neg;
+    if (!neg) {
+        unsigned plain = 0, inv = 0;
+        for (unsigned i = 0; i < md.n; i++) {
+            const unsigned e = ones(md.batch[i] ^ IDLE);
+            plain += e <= 2u;
+            inv += e >= 30u;
+        }
+        neg = (inv > plain) ? 2u : 1u;
+        for (unsigned i = 0; plain == inv && i < md.n; i++) {
+            uint32_t c = md.batch[i];
+            if (fix(&c)) { neg = (c >> 31) + 1u; break; }
+        }
+    }
+    for (unsigned i = 0; i < md.n; i++) {
+        m->word = (uint8_t)i;
+        codeword(m, (neg == 2u && md.batch[i] != MODEM_LOST) ? ~md.batch[i] : md.batch[i]);
+    }
+    md.n = 0;
+    md.neg = (uint8_t)neg;              /* gardé si la trame suivante s'enchaîne */
+}
+
+/* Un mot de la FIFO : premier octet reçu dans le poids faible. */
+static void modem_word(sl_t *m, uint16_t w) {
+    w = (uint16_t)(w << 8 | w >> 8);
+    if (md.over) return;
+    if (!md.half) { md.hi = w; md.half = 1; return; }
+    md.half = 0;
+    const uint32_t v = (uint32_t)md.hi << 16 | w;
+    if (md.syncLeft) {
+        md.syncLeft = 0;
+        const unsigned e = ones(v ^ SYNC);
+        if (e > MODEM_SYNC_ERR && e < 32u - MODEM_SYNC_ERR) {
+            md.over = 1;                /* la suite est du bruit */
+            closePage(m);
+        } else {
+            md.neg = e > 16u ? 2u : 1u;
+        }
+        return;
+    }
+    md.batch[md.n++] = v;
+    if (md.n == BATCH_WORDS) { modem_flush(m); md.syncLeft = 1; }
+}
+
+/* La trame est finie : le mot de code qu'elle laisse de côté. */
+static void modem_frame_end(sl_t *m) {
+    if (md.n == BATCH_WORDS - 1u && !md.over) {
+        md.batch[md.n++] = MODEM_LOST;
+        modem_flush(m);
+    }
+}
+
+/* Ce qui est lu d'un lot coupé. */
+static void modem_pending(sl_t *m) {
+    if (md.n) modem_flush(m);
+    md.half = md.syncLeft = md.over = 0;
+}
+
+static bool modem_strong(uint16_t channel) {
+    return ((uint32_t)pocsag_read_rssi() << 4) >= g_floor[channel] + ((uint32_t)CARRIER_MARGIN << 4);
+}
+
+static bool pocsag_carrier(uint16_t channel) {
+    if (gGlobalSysTickCounter - g_dudAt >= DUD_TICKS) {
+        g_dudAt = gGlobalSysTickCounter;
+        for (unsigned i = 0; i <= MR_CHANNEL_LAST; i++) g_chan[i] &= (uint8_t)~CH_DUD;
+    }
+    const uint16_t rssi = pocsag_read_rssi();
+    uint8_t *c = &g_chan[channel];
+    uint16_t *f = &g_floor[channel];
+    g.lastRssi = rssi;
+    if (!(*c & CH_LOOKS)) {
+        *f = (uint16_t)(rssi << 4);
+        (*c)++;
+        return false;
+    }
+    const int32_t d = (int32_t)(rssi << 4) - (int32_t)*f;
+    if ((*c & CH_LOOKS) < LEARN) {
+        (*c)++;
+    } else if (d >= (int32_t)(CARRIER_MARGIN << 4)) {
+        if (*c & CH_DUD) return false;
+        for (unsigned i = 1; i < CARRIER_LOOKS; i++) {
+            SYSTEM_DelayMs(4);
+            if (!modem_strong(channel)) return false;
+        }
+        return true;
+    } else {
+        *c &= (uint8_t)~CH_DUD;         /* la porteuse est retombée */
+    }
+    if (d < 0) *f = (uint16_t)(*f + d / 2 / (((*c & CH_LOOKS) < LEARN) ? 1 : 4));
+    else if (d < (int32_t)(NOISE_CAP << 4)) *f = (uint16_t)(*f + (d >> 3));
+    return false;
+}
+
+/* Une porteuse : 1200 bauds puis 512 (l'inverse là où le dernier message était à
+ * 512), puis chaque trame jusqu'à la fin de l'émission. */
+static bool listen(uint16_t channel) {
+    sl_t *m = &g_sl[0][0];
+    const uint32_t start = gGlobalSysTickCounter;
+    const uint16_t ok0 = g.nOk;
+    uint16_t baud = (g_chan[channel] & CH_SLOW) ? BAUD_512 : BAUD_1200;
+    uint32_t tryAt = start, strongAt = start, tick = start;
+    unsigned tries = 1;
+    bool synced = false;
+
+    pocsag_reset_slicer_common(m, 0, 0, baud);
+    pocsag_memset(&md, 0, sizeof(md));
+    g.restartListen = false;
+    g.rxLocked = false;
+    g.inListen = true;
+    modem_arm(baud);
+
+    while (!g_pocsagScanStop && !g.restartListen) {
+        const uint16_t flags = modem_flags();
+        uint32_t now = gGlobalSysTickCounter;
+        if (flags & MODEM_INT_SYNC) {
+            modem_pending(m);
+            if (now - md.last > (baud == BAUD_512 ? NEXT_512 : NEXT_1200)) {
+                closePage(m);           /* un lot manqué depuis : la page ne continue pas ici */
+                md.neg = 0;
+            }
+            md.left = MODEM_WORDS;
+            md.read = 0;
+            md.atSync = md.last = now;
+            if (!synced) {
+                synced = true;
+                g.nHits++;
+                g.rxLocked = true;
+                pocsag_audio_update();
+            }
+            g.nSync++;
+        }
+        if ((flags & MODEM_INT_DONE) && md.left <= MODEM_READ_MAX) {
+            /* trame finie : ses derniers mots, puis l'écoute tout de suite, la synchro du lot suivant arrive */
+            for (; md.left; md.left--) modem_word(m, BK4819_ReadRegister((BK4819_REGISTER_t)0x5F));
+            modem_frame_end(m);
+            md.last = now;
+            modem_listen();
+            continue;
+        }
+        if (now == tick) { SYSTEM_DelayMs(1); continue; }
+        tick = now;
+
+        if (md.left) {
+            /* les mots dus à cet instant, un mot de marge */
+            uint32_t due = (baud == BAUD_512) ? (now - md.atSync) * 8u / 25u : (now - md.atSync) * 3u / 4u;
+            due = due ? due - 1u : 0u;
+            for (unsigned k = 0; k < MODEM_READ_MAX && md.read < due && md.left; k++) {
+                const uint16_t w = BK4819_ReadRegister((BK4819_REGISTER_t)0x5F);
+                md.read++;
+                md.left--;
+                md.last = now;
+                modem_word(m, w);
+            }
+            if (md.over) { md.over = 0; modem_arm(baud); }
+            else if (!md.left) modem_frame_end(m);
+        } else {
+            modem_listen();             /* FIFO vide pour la prochaine synchro */
+        }
+
+        houseSlow();
+        if (modem_strong(channel)) strongAt = now;
+        if (md.left) continue;          /* une trame se termine seule : jamais coupée */
+        if (now - start >= MAX_TICKS) break;
+        if (now - strongAt >= LOST_TICKS) break;
+        if (synced) {
+            if (now - md.last >= (baud == BAUD_512 ? END_512 : END_1200)) break;
+        } else if (now - tryAt >= (baud != BAUD_512 ? TRY_1200 : tries < 2u ? TRY_512_FIRST : TRY_512)) {
+            if (tries++ >= 2u) { g_chan[channel] |= CH_DUD; break; }
+            baud = (baud == BAUD_512) ? BAUD_1200 : BAUD_512;
+            tryAt = now;
+            modem_arm(baud);
+        }
+    }
+
+    if (!g.restartListen) {
+        modem_pending(m);
+        closePage(m);
+        g.nWords += m->ok;
+    }
+    if (g.nOk != ok0) {
+        if (baud == BAUD_512) g_chan[channel] |= CH_SLOW;
+        else g_chan[channel] &= (uint8_t)~CH_SLOW;
+    }
+    modem_off();
+    g.rxLocked = false;
+    pocsag_audio_update();
+    g.inListen = false;
+    return g.restartListen;
+}
+#endif
 
 static uint16_t g_rx30 POCSAG_RAM;
 
@@ -1526,7 +1908,9 @@ void APP_RunPocsagScan(void) {
     const uint16_t r48 = BK4819_ReadRegister((BK4819_REGISTER_t)REG_48);
 
     AUDIO_AudioPathOff();
+#ifdef ENABLE_POCSAG_PA8
     BOARD_SetPocsagAudioInput(true);
+#endif
     const uint32_t first_freq = pocsag_channel_freq(first_channel);
     g.current_channel = first_channel;
     g.current_freq = first_freq;
@@ -1537,11 +1921,21 @@ void APP_RunPocsagScan(void) {
     BK4819_SetFilterBandwidth(BK4819_FILTER_BW_WIDE, false);
     BK4819_RX_TurnOn();
     g_rx30 = BK4819_ReadRegister(BK4819_REG_30);
+#ifdef ENABLE_POCSAG_PA8
     BK4819_WriteRegister((BK4819_REGISTER_t)REG_2B, (uint16_t)((r2b | 0x0700u) & ~0x0007u));
+#else
+    BK4819_WriteRegister((BK4819_REGISTER_t)REG_2B, 0x0500u);   /* sans passe-haut 300 Hz ni désaccentuation */
+    pocsag_memset(g_floor, 0, sizeof(g_floor));
+    pocsag_memset(g_chan, 0, sizeof(g_chan));
+    g_dudAt = gGlobalSysTickCounter;
+    modem_open();
+#endif
     BK4819_WriteRegister((BK4819_REGISTER_t)REG_73, (uint16_t)(r73 | 0x0010u));
     BK4819_SetAF(BK4819_AF_FM);
     BACKLIGHT_TurnOn();
+#ifdef ENABLE_POCSAG_PA8
     g_cyc_base = APP_CYC_DIAGNOSTIC_START - pocsag_cycles_raw();
+#endif
     g.redraw = REDRAW_ON;
 
     g.rssiFloor = 0;
@@ -1565,6 +1959,9 @@ void APP_RunPocsagScan(void) {
     pocsag_memset(g_seen, 0, sizeof(g_seen));
 
     uint32_t tuned = first_freq;
+#ifndef ENABLE_POCSAG_PA8
+    uint32_t scanDrawn = 0;
+#endif
     pocsag_settle();
 
     uint16_t channel = first_channel;
@@ -1588,19 +1985,30 @@ void APP_RunPocsagScan(void) {
             pocsag_settle();
         }
 
+#ifdef ENABLE_POCSAG_PA8
         const uint16_t rssi = pocsag_read_rssi();
         g.lastRssi = rssi;
 
         if (g.rssiCalCount < POCSAG_RSSI_CAL_CHANNELS) {
             if (g.rssiCalCount == 0 || rssi < g.rssiFloor)
-                g.rssiFloor = (uint8_t)rssi;
+                g.rssiFloor = rssi;
             g.rssiCalCount++;
             g.rssiFloorSet = true;
         }
 
         if (g.rssiFloorSet &&
             rssi <= (uint16_t)g.rssiFloor + POCSAG_RSSI_SKIP_MARGIN) {
+#else
+        if (!pocsag_carrier(channel)) {
+#endif
+#ifdef ENABLE_POCSAG_PA8
             g.redraw |= REDRAW_ON;
+#else
+            if (pocsag_ticks_ms() - scanDrawn >= SCAN_DRAW_MS) {
+                scanDrawn = pocsag_ticks_ms();
+                g.redraw |= REDRAW_ON;
+            }
+#endif
             house();
             if (g.restartListen) {
                 g.restartListen = false;
@@ -1611,12 +2019,18 @@ void APP_RunPocsagScan(void) {
             continue;
         }
 
+#ifdef ENABLE_POCSAG_PA8
         uint32_t dwell = POCSAG_DWELL_MIN_MS;
         if (rssi > (uint16_t)g.rssiFloor + 2u * POCSAG_RSSI_SKIP_MARGIN)
             dwell = POCSAG_DWELL_MAX_MS;
+#endif
 
         const uint16_t before = g.nOk;
+#ifdef ENABLE_POCSAG_PA8
         const bool restart = listen(dwell);
+#else
+        const bool restart = listen(channel);
+#endif
         if (g.nOk != before) {
             g.cur = 0; g.top = 0;
             g_cur_valid = false;
@@ -1639,7 +2053,11 @@ void APP_RunPocsagScan(void) {
 
     AUDIO_AudioPathOff();
     g.audioActive = false;
+#ifdef ENABLE_POCSAG_PA8
     BOARD_SetPocsagAudioInput(false);
+#else
+    modem_close();
+#endif
     BK4819_SetAF(BK4819_AF_MUTE);
     BK4819_WriteRegister((BK4819_REGISTER_t)REG_2B, r2b);
     BK4819_WriteRegister((BK4819_REGISTER_t)REG_73, r73);
@@ -1647,6 +2065,7 @@ void APP_RunPocsagScan(void) {
     BK4819_ToggleGpioOut(BK4819_GPIO6_PIN2_GREEN, false);
     BK4819_ToggleGpioOut(BK4819_GPIO5_PIN1_RED, false);
     pocsag_ram_wipe();
+    RADIO_SetupRegisters(true);             /* fréquence, filtre et squelch du VFO */
     gRequestDisplayScreen = DISPLAY_MAIN;
     BACKLIGHT_TurnOn();
 }

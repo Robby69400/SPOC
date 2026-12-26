@@ -1,0 +1,17 @@
+SPOC K5 V1 - POCSAG 1.1.0
+
+compiled-firmware/
+  SPOC_K5V1_1.1.0_8k_modem   aucune modification matérielle (à essayer en premier)
+  SPOC_K5V1_1.1.0_8k_PA8     audio câblé sur PA8 (identique à la 1.0.1)
+  .packed.bin : pour les outils de flash habituels ; .bin : image brute.
+
+Compiler : make                       version modem
+           make ENABLE_POCSAG_PA8=1   version PA8
+
+Version modem : le modem FSK du BK4819 trouve la synchro POCSAG et rend les bits
+par le bus de la puce. 1200 et 512 bauds, reconnus automatiquement.
+Un canal est écouté quand son signal dépasse son propre bruit. Avec plus de
+50 canaux mémoire, le scan peut arriver trop tard sur un message court.
+
+Testée sur une puce simulée seulement : jamais sur une radio. A essayer d'abord
+avec un seul canal POCSAG actif, puis avec tous les canaux.
