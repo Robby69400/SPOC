@@ -38,7 +38,7 @@ ENABLE_DEV								:= 0
 ENABLE_POCSAG                           := 1
 # 0 = the radio chip's own modem (no hardware change)
 # 1 = audio on PA8/ADC_CH3 (needs the hardware change)
-ENABLE_POCSAG_PA8                       := 1
+ENABLE_POCSAG_PA8                       := 0
 
 #############################################################
 

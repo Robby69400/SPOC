@@ -1,0 +1,21 @@
+SPOC K5 V1 - POCSAG 1.1.3
+
+Sans modification de la radio : flasher
+  compiled-firmware/SPOC_K5V1_1.1.3_8k_modem.packed.bin
+Avec le fil audio soudé sur PA8 seulement :
+  compiled-firmware/SPOC_K5V1_1.1.3_8k_PA8.packed.bin
+
+Changements de la version modem depuis la 1.1.0 :
+- filtre radio plus large pendant le scan POCSAG ;
+- deux messages différents au même RIC ne sont plus mélangés ;
+- une synchro due au bruit est rejetée ;
+- une adresse trop abîmée ne coupe plus un message, et n'en ouvre un que si
+  du texte sûr la suit.
+Le tableau de test des versions 1.1.1 et 1.1.2 (touche 3) est retiré.
+La version PA8 fonctionne comme la 1.1.0.
+
+Un « ? » dans un message = caractère reçu trop abîmé pour être corrigé.
+Compilation : ENABLE_POCSAG_PA8 dans le Makefile, 0 = modem, 1 = fil sur PA8.
+
+Avec plus de 50 canaux mémoire, le scan peut arriver trop tard sur un message
+court. La 1.1.3 a été testée sur une puce simulée, pas encore sur une radio.

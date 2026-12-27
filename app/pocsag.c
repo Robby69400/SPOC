@@ -215,6 +215,9 @@ typedef struct {
     uint8_t  live;
     char     *text;
     char     *atext;
+#ifndef ENABLE_POCSAG_PA8
+    uint8_t  weak;                      /* page ouverte par une adresse corrigée de deux bits */
+#endif
 } sl_t;
 
 typedef struct {
@@ -600,7 +603,7 @@ static unsigned fix(uint32_t *pcw) {
     for (unsigned i = 1; i <= 31u; i++, a = syndrome_up(a)) {
         if (a == s) {                          /* parité restée paire : elle est fausse aussi */
             *pcw = cw ^ (1u << i) ^ (odd ^ 1u);
-            return 2;
+            return 3u - odd;
         }
         if (odd) continue;
         uint32_t c = a;
@@ -608,7 +611,7 @@ static unsigned fix(uint32_t *pcw) {
             c = syndrome_up(c);
             if ((a ^ c) == s) {
                 *pcw = cw ^ (1u << i) ^ (1u << j);
-                return 2;
+                return 3;                      /* peut aussi être du bruit */
             }
         }
     }
@@ -717,9 +720,29 @@ static void mergeWithFlash(uint16_t old_off, unsigned old_len, unsigned new_len,
     }
 }
 
+#ifndef ENABLE_POCSAG_PA8
+/* Le même message répété ? Même longueur, et au plus un caractère connu sur dix différent.
+ * Sinon deux messages au même RIC se mélangeaient en un seul. */
+static bool same_message(const page_t *q, const uint8_t *t, unsigned n) {
+    if (q->len != n) return false;
+    unsigned both = 0, diff = 0;
+    for (unsigned i = 0; i < n; i++) {
+        char c;
+        pocsag_pool_read((uint16_t)((q->offset + i) % POCSAG_POOL_SIZE), &c, 1u);
+        if (c == '?' || t[i] == GAP) continue;
+        both++;
+        diff += c != (char)t[i];
+    }
+    return both && diff * 10u <= both;
+}
+#endif
+
 static void closePage(sl_t *m) {
     if (!m->has) return;
     m->has = 0;
+#ifndef ENABLE_POCSAG_PA8
+    if (m->weak) return;                /* adresse douteuse jamais confirmée */
+#endif
 
     if (g.mikeMode) {
         pocsag_memcpy(m->text, m->atext, m->alen);
@@ -783,6 +806,9 @@ static void closePage(sl_t *m) {
         page_t q;
         pocsag_page_load(j, &q);
         if (q.ric != m->ric || PAGE_GET_FUNC(&q) != m->func) continue;
+#ifndef ENABLE_POCSAG_PA8
+        if (!same_message(&q, t, n)) continue;
+#endif
 
         if (g.mikeMode) {
             for (unsigned i = 0; i < n; i++)
@@ -834,6 +860,17 @@ static void closePage(sl_t *m) {
 static void codeword(sl_t *m, uint32_t cw) {
     unsigned good = fix(&cw);
 
+#ifndef ENABLE_POCSAG_PA8
+    /* Un mot du bruit paraît corrigeable à deux bits une fois sur quatre, et la moitié
+     * ressemble à une adresse. Avec deux bits faux, une adresse ne coupe donc pas la page
+     * ouverte (mot perdu), et n'en ouvre une que si un mot de texte sûr la suit. */
+    if (m->weak) {
+        if (good && good < 3u && cw >> 31) m->weak = 0;
+        else closePage(m);
+    }
+    if (good == 3u && !(cw >> 31) && cw != IDLE && m->has) good = 0;
+#endif
+
     if (g.mikeMode) {
         bool decodeAlpha = true;
 
@@ -875,6 +912,9 @@ static void codeword(sl_t *m, uint32_t cw) {
         m->ric = (((cw >> 13) & 0x3FFFFu) << 3) | (m->word >> 1);
         m->func = (uint8_t)((cw >> 11) & 3u);
         m->at = g.n;
+#ifndef ENABLE_POCSAG_PA8
+        m->weak = good == 3u;
+#endif
         m->has = 1;
         m->acc = m->na = m->len = m->taint = m->badrun = m->alpha = 0;
         m->alen = m->aacc = m->ana = m->ataint = m->actrl = 0;
@@ -904,7 +944,7 @@ static void codeword(sl_t *m, uint32_t cw) {
         }
         return;
     }
-    if (good == 2u) m->nFixed++;
+    if (good >= 2u) m->nFixed++;
     m->ok++;
     m->live = 1;
     if (cw == IDLE) { closePage(m); return; }
@@ -940,6 +980,9 @@ static void codeword(sl_t *m, uint32_t cw) {
     m->ric = (((cw >> 13) & 0x3FFFFu) << 3) | (m->word >> 1);
     m->func = (uint8_t)((cw >> 11) & 3u);
     m->at = g.n;
+#ifndef ENABLE_POCSAG_PA8
+    m->weak = good == 3u;
+#endif
     m->has = 1;
     m->acc = m->na = m->len = m->taint = m->badrun = m->alpha = 0;
     m->alen = m->aacc = m->ana = m->ataint = m->actrl = 0;
@@ -1618,7 +1661,7 @@ static struct {
     uint32_t atSync, last;
     uint16_t left, read;
     uint16_t hi;
-    uint8_t  n, half, syncLeft, over;
+    uint8_t  n, half, syncLeft, over, first;
     uint8_t  neg;                       /* lot suivant : 0 sens inconnu, 1 normal, 2 inversé */
 } md POCSAG_RAM;
 
@@ -1701,6 +1744,17 @@ static void modem_flush(sl_t *m) {
     md.neg = (uint8_t)neg;              /* gardé si la trame suivante s'enchaîne */
 }
 
+/* Premier lot d'une trame : du bruit pris pour une synchro ? Un mot au hasard paraît
+ * corrigeable une fois sur quatre, il en faut donc plus de la moitié. */
+static bool modem_noise(void) {
+    unsigned bad = 0;
+    for (unsigned i = 0; i < md.n; i++) {
+        uint32_t c = md.batch[i];
+        if (!fix(&c)) bad++;
+    }
+    return bad * 2u >= md.n;
+}
+
 /* Un mot de la FIFO : premier octet reçu dans le poids faible. */
 static void modem_word(sl_t *m, uint16_t w) {
     w = (uint16_t)(w << 8 | w >> 8);
@@ -1720,6 +1774,15 @@ static void modem_word(sl_t *m, uint16_t w) {
         return;
     }
     md.batch[md.n++] = v;
+    if (md.first && md.n == BATCH_WORDS) {
+        md.first = 0;
+        if (modem_noise()) {
+            md.n = 0;
+            md.over = 1;
+            closePage(m);
+            return;
+        }
+    }
     if (md.n == BATCH_WORDS) { modem_flush(m); md.syncLeft = 1; }
 }
 
@@ -1801,6 +1864,7 @@ static bool listen(uint16_t channel) {
                 md.neg = 0;
             }
             md.left = MODEM_WORDS;
+            md.first = 1;
             md.read = 0;
             md.atSync = md.last = now;
             if (!synced) {
@@ -1928,6 +1992,8 @@ void APP_RunPocsagScan(void) {
     pocsag_memset(g_floor, 0, sizeof(g_floor));
     pocsag_memset(g_chan, 0, sizeof(g_chan));
     g_dudAt = gGlobalSysTickCounter;
+    const uint16_t r43 = BK4819_ReadRegister((BK4819_REGISTER_t)0x43);
+    BK4819_WriteRegister((BK4819_REGISTER_t)0x43, 0x7E28u);     /* filtre radio plus large que WIDE */
     modem_open();
 #endif
     BK4819_WriteRegister((BK4819_REGISTER_t)REG_73, (uint16_t)(r73 | 0x0010u));
@@ -2057,6 +2123,7 @@ void APP_RunPocsagScan(void) {
     BOARD_SetPocsagAudioInput(false);
 #else
     modem_close();
+    BK4819_WriteRegister((BK4819_REGISTER_t)0x43, r43);
 #endif
     BK4819_SetAF(BK4819_AF_MUTE);
     BK4819_WriteRegister((BK4819_REGISTER_t)REG_2B, r2b);
