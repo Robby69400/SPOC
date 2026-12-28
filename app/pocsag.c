@@ -111,7 +111,12 @@ static const char ALPHA[128] = {
 };
 
 #define MAX_MSGS                 32u
+#if defined(ENABLE_EEPROM_512K) && !defined(ENABLE_POCSAG_PA8)
+/* 999 canaux : leur niveau de bruit prend 3 Ko, l'historique en rend 1,5 pour la pile */
+#define POCSAG_POOL_SIZE         2560u
+#else
 #define POCSAG_POOL_SIZE         4096u
+#endif
 
 /* Layout texte */
 #define CAPS_END        127u
